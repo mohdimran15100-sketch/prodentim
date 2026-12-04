@@ -1,0 +1,52 @@
+name: IndexNow - submit changed URLs
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: 'Updated canonical URLs, one per line. Leave empty for initial sitemap submission only.'
+        required: false
+        type: string
+permissions: {}
+concurrency:
+  group: indexnow-submission
+  cancel-in-progress: false
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SITE_HOST: www.priodentim.com
+      INDEXNOW_KEY: 1e4e4be331b1f1a56d92e4abc6f1c5d9ca223e21
+      CHANGED_URLS: ${{ inputs.urls }}
+    steps:
+      - name: Verify live key and notify IndexNow
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.parse, xml.etree.ElementTree as ET
+          host = os.environ["SITE_HOST"]
+          key = os.environ["INDEXNOW_KEY"]
+          origin = "https://" + host
+          location = origin + "/" + key + ".txt"
+          with urllib.request.urlopen(location, timeout=20) as response:
+              if response.geturl() != location or response.read(1024).decode().strip() != key:
+                  raise SystemExit("Public key not verified; deploy first.")
+          urls = os.environ.get("CHANGED_URLS", "").split()
+          if not urls:
+              with urllib.request.urlopen(origin + "/sitemap.xml", timeout=20) as response:
+                  root = ET.fromstring(response.read(5_000_000))
+              urls = [x.text.strip() for x in root.findall("{*}url/{*}loc") if x.text]
+          urls = list(dict.fromkeys(urls))
+          if not 0 < len(urls) <= 10000:
+              raise SystemExit("No valid URL list or batch too large.")
+          for url in urls:
+              p = urllib.parse.urlsplit(url)
+              if p.scheme != "https" or p.netloc != host or p.fragment:
+                  raise SystemExit("URL outside verified host: " + url)
+          body = json.dumps({"host":host,"key":key,"keyLocation":location,"urlList":urls}).encode()
+          req = urllib.request.Request("https://api.indexnow.org/indexnow", data=body, headers={"Content-Type":"application/json; charset=utf-8"}, method="POST")
+          with urllib.request.urlopen(req, timeout=30) as response:
+              print("IndexNow response:", response.status, "| URLs notified:", len(urls))
+              if response.status not in (200, 202):
+                  raise SystemExit("Unexpected response")
+          PY
